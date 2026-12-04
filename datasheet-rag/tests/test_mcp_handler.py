@@ -278,6 +278,46 @@ def test_only_the_three_initialize_fields_are_added():
     assert "hidden-value" not in text and "query text" not in text and "token-like-value" not in text
 
 
+def test_the_log_line_says_whether_the_token_has_an_aud_but_never_its_value(setup, key, capsys):
+    bound = token_for(key, aud=URL)
+    lambda_handler(event(headers=bearer(bound), body=call_body()), None, setup=setup)
+    output = capsys.readouterr().out
+    line = json.loads(output.strip().splitlines()[-1])
+    assert line["status"] == 200 and line["token_aud_present"] is True
+    assert bound not in output and "user-1" not in output  # neither the token nor a claim value
+    assert mcp_handler.request_summary(event(headers=bearer(token_for(key))))["token_aud_present"] is False
+
+
+@pytest.mark.parametrize("authorization", [
+    None, "", "Bearer", "Bearer not.a.token", "Basic dXNlcjpwYXNz", "Bearer a.b", "Bearer a.b.c.d",
+    "Bearer x." + base64.urlsafe_b64encode(b"[1, 2]").decode().rstrip("=") + ".y",  # JSON, but not an object
+    "Bearer x." + base64.urlsafe_b64encode(b"\xff\xfe").decode().rstrip("=") + ".y",  # not UTF-8
+])
+def test_no_readable_token_logs_none(authorization):
+    headers = {} if authorization is None else {"authorization": authorization}
+    assert mcp_handler.request_summary(event(headers=headers))["token_aud_present"] is None
+
+
+def test_any_whitespace_may_separate_the_scheme_and_the_token(key):
+    headers = {"authorization": f"bearer\t{token_for(key, aud=URL)}"}
+    assert mcp_handler.request_summary(event(headers=headers))["token_aud_present"] is True
+
+
+def test_a_forged_token_with_aud_is_refused_and_logs_none(setup, capsys):
+    # Unsigned, with an `aud`: refused by the SDK, so its claim must not reach the log as `true`.
+    payload = base64.urlsafe_b64encode(json.dumps({"aud": URL}).encode()).decode().rstrip("=")
+    response = lambda_handler(event(headers=bearer(f"x.{payload}.y"), body=call_body()), None, setup=setup)
+    assert response["statusCode"] == 401
+    start, end = [json.loads(x) for x in capsys.readouterr().out.strip().splitlines()[-2:]]
+    assert "token_aud_present" not in start and end["token_aud_present"] is None
+
+
+def test_a_garbage_token_is_401_and_logs_none(setup, capsys):
+    response = lambda_handler(event(headers=bearer("not.a.token"), body=call_body()), None, setup=setup)
+    assert response["statusCode"] == 401 and "resource_metadata=" in header(response, "www-authenticate")
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["token_aud_present"] is None
+
+
 class Context:
     aws_request_id = "req-123"
 

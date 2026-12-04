@@ -40,7 +40,12 @@ Project 3 (remote MCP server), Layer 0:
 - [x] 2026-11-22: Layer 8b connector added; the LM35 question answered through Claude (35 V, page 4).
 - [x] 2026-11-22: start-line zip uploaded; second question asked (ESP32 SRAM, page 26).
 - [x] 2026-11-22: `subscriptions=False` zip uploaded and checked (no more 60 s hangs).
-- [ ] Decide the speed options (1024 MB in 8c; Aurora pause delay for the demo), then 8c measurements.
+- [x] 2026-12-04: Layer 8c plan approved (measure at 1024 MB, then 512 MB; `aud_present` log line kept).
+- [x] 2026-12-04: 8c Step 0: Aurora auto-pause delay back to 300 s; branch `project-3-layer-8c`; `build/mcp.zip` uploaded.
+- [x] 2026-12-04: 8c measurements approved (about $0.03 plus Aurora) and run; 5 questions asked in claude.ai.
+- [x] 2026-12-04: decided: 512 MB, both limits stay 3 a minute, structured result, Aurora budget kept.
+- [ ] Set `datasheet-mcp` memory back to 512 MB (ephemeral storage stays 512 MB).
+- [ ] Layer 8c: commit on `project-3-layer-8c`, push, PR, CI green, merge.
 
 Project 2 (Cycle 2):
 
@@ -232,9 +237,25 @@ Cycle 2 (deploy, UI, report):
 - [ ] 10c. After the LinkedIn traffic: put both caps back to 50 and the `/api/ask` throttle back to rate 0.05, burst 3.
 - [x] 2026-11-22 (demo): Aurora load of the eight AWS guides said yes and done; certificate PDF removed.
 - [x] 2026-11-22 (demo): new `build/mcp.zip` uploaded, `SEARCH_SOURCES=curated,guide` set, tested in claude.ai; PR #34 merged (`b1bf291`).
-- [x] 2026-11-22 (demo): Aurora auto-pause delay set to 7200 s (min capacity still 0 ACU); `datasheet-mcp` memory 512 to 1024 MB.
-- [ ] After the demo: set the Aurora auto-pause delay back to 300 s (about $0.06 per idle awake hour at 0.5 ACU). Decide in 8c whether `datasheet-mcp` stays at 1024 MB (measure against 512 MB).
+- [x] 2026-11-22 (demo): Aurora auto-pause delay set to 7200 s (min capacity still 0 ACU); the "memory 1024 MB" change went to ephemeral storage (found 2026-12-04).
+- [x] 2026-12-04: Aurora auto-pause delay back to 300 s; memory decided in 8c: 512 MB.
 - [ ] 11. Teardown checklist (including the Knowledge Base and feedback-loop resources), then confirm in Billing that spend has stopped. Wait until the LinkedIn traffic is over.
+
+## 2026-12-04 — Session 41: Project 3 Layer 8c (measure)
+
+- `progress.md` (the 2026-11-22 demo follow-up) committed and pushed to `main` with the human's yes (`c708e22`, tests skipped, secret scan by hand).
+- Plan approved (single agent): measure at 1024 MB (warm, limits, cold twice), then 512 MB (warm, cold), deployed login tests, 5 questions in claude.ai, `runs/mcp_measure.md`.
+- Problem found while planning: `mcp_measure.py estimate` would have counted the wrong rerank calls. What: it searches Aurora from this PC, where `SEARCH_SOURCES` is the default `curated`, but the MCP Lambda searches `curated,guide`, so its candidates (and their paid reranks) differ. Fix: the script sets `SEARCH_SOURCES=curated,guide` before `rag.config` loads (only when run as a script), and `estimate` stops if `config` or the SQL built by `rag.db` names other sources.
+- `mcp_login.py`: a garbage token must get 401 with `resource_metadata` (local and deployed); with `--deployed` it waits 4 s before the limit loop so the gateway throttle (burst 5, rate 1/s) cannot give a 429 instead of the limit text (review finding).
+- `mcp_handler.py`: the end line of a 200 logs `token_aud_present` (only the bool; the token is read without checking it, so refused calls log null; any whitespace after `Bearer`). It settles whether Claude sends `resource=`.
+- Review: built-in `/code-review` (1 important: the throttle wait above; 4 nits, 3 fixed; not fixed: `DEPLOYED_SOURCES` is a copy of the Lambda setting, a comment says to change both) and `pr-test-analyzer` (a subprocess test that running the script really sets the sources; the refusal test fails if Aurora is reached). Problem during the fixes: an empty `Authorization` header raised `ValueError` in the new split (one padding value for two names); fixed by padding with two. Checks: 1,547 passed; ruff and secrets ok. Review recorded (1 of 2 for this branch).
+- `build/mcp.zip` rebuilt (32,561,985 bytes). The human set the Aurora pause delay to 300 s (the console shows it as hh:mm:ss: 02:00:00 was 2 hours, 00:05:00 is 300 s), made the branch and uploaded the zip.
+- `estimate`: 0 questions to embed, 12 rerank calls not cached (the guides changed the candidates), about $0.024. The human said yes to all runs (about $0.03 plus Aurora).
+- Problem: the CloudWatch `REPORT` lines said `Memory Size: 512`, though the 2026-11-22 log said 1024 MB. What: the 1024 MB had been typed into Ephemeral storage (the `/tmp` disk), next to Memory. Why it matters: memory sets the CPU share; the disk is unused by this code. Fix: the human set storage back to 512 MB and memory to 1024 MB for the comparison; the order became 512 MB first, then 1024 MB.
+- Results (`datasheet-rag/runs/mcp_measure.md`): warm 20/20 at both sizes, 18/18 right page, round trip median 0.69 s (512) and 0.55 s (1024), Lambda median 433 and 319 ms, cold start 3.25 and 3.24 s; `limits` 4th refused; cold (1024 MB, Aurora paused) 23.5 s readable `not_ready`, retry 2.8 s; deployed login all PASS, garbage and wrong-scope tokens 401; claude.ai 5 of 5 right value and page, 6 tool calls all 200, one shared rerank-slot refusal during the comparison question (Claude still answered); every Claude token has `aud`, so Claude sends `resource=`.
+- The human asked whether the limit of 3 can be raised: the per-user one can (Lambda variable `MCP_USER_PER_MINUTE`), but it was never reached; the one hit was the shared rerank slot, which follows the account's Bedrock quota for Cohere Rerank. Decided by the human: leave both; keep 512 MB; structured result and the Aurora budget kept.
+- `CLAUDE.md` updated: Differences log (3 Layer 8c entries), Status log, Open decisions settled (memory, structured result, Aurora budget, limits), Unverified items settled (Claude sends `resource=`; Lambda cold start 3.2 s).
+- Open: the human sets memory back to 512 MB; commit and PR of the 8c branch; then 8d (README, REPORT, demo script) and 8e (teardown).
 
 ## 2026-11-22 — Session 40: eight AWS guides added to the MCP search (for the in-person demo)
 

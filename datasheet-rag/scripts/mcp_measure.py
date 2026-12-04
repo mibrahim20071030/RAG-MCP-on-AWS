@@ -12,7 +12,8 @@ per call to runs/mcp_measure.csv as it comes. Each prints a summary: success rat
 how many answerable questions had a right page among the passages.
 
 The searches use datasheet "all", as the Project 2 evaluation did, so the candidates match the ones already scored in
-Aurora's rerank cache. `estimate` connects to Aurora and counts what is not cached.
+Aurora's rerank cache. `estimate` connects to Aurora and counts what is not cached, searching the sources the
+MCP Lambda searches (DEPLOYED_SOURCES: the datasheets and the AWS guides).
 """
 import argparse
 import csv
@@ -27,6 +28,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# The sources the MCP Lambda searches when no document is named (its SEARCH_SOURCES setting). `estimate` must search
+# the same ones, or it counts the rerank calls of other candidates. rag.config and rag.db read the setting once, at
+# import, so it is set here, before they load; only when run as a script, so the tests' environment is untouched.
+# A copy of the Lambda's console setting: change both together.
+DEPLOYED_SOURCES = ("curated", "guide")
+if __name__ == "__main__":
+    os.environ["SEARCH_SOURCES"] = ",".join(DEPLOYED_SOURCES)
 
 from datasheet_mcp import limits, tools  # the server's own error texts, so the outcome names follow them
 from rag import config  # reads .env into the environment
@@ -222,7 +231,14 @@ RUNS = {"warm": (run_warm, 23), "limits": (run_limits, 4), "cold": (run_cold, 2)
 def estimate() -> None:
     """Count the paid calls of the warm list in Aurora. Wakes Aurora (about 5 minutes of capacity); calls no Bedrock
     model (a question with no stored vector is counted, not embedded)."""
-    from rag import db, rerank, search
+    from rag import db
+
+    # The SQL is fixed when rag.db loads, so check it too: config could be changed after that, and the search not.
+    sql = ", ".join(f"'{s}'" for s in DEPLOYED_SOURCES)
+    if set(config.SEARCH_SOURCES) != set(DEPLOYED_SOURCES) or db._SEARCH_SOURCES_SQL != sql:
+        sys.exit(f"estimate must search the sources the MCP Lambda searches, {DEPLOYED_SOURCES}, but SEARCH_SOURCES "
+                 f"is {config.SEARCH_SOURCES}. Run this file as a script (it sets them before rag.config loads).")
+    from rag import rerank, search
 
     questions = [q["question"] for q in load_questions()]
     with db.connect(target="aurora") as conn:
