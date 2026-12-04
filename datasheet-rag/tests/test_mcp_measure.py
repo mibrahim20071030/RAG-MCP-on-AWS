@@ -74,6 +74,7 @@ def refusal(call) -> str:
     (200, PREFIX + tools.OUT_OF_TIME, "out_of_time"),
     (200, PREFIX + tools.DB_SETUP, "tool_error"),
     (200, PREFIX + tools.MODELS_SLOW, "models_slow"),
+    (200, PREFIX + tools.SWITCHED_OFF, "switched_off"),
     (200, PREFIX + limits.THROTTLED, "throttled"),
     (200, PREFIX + limits.BUSY, "busy"),
     (200, "Error executing tool search_datasheets", "tool_error"),

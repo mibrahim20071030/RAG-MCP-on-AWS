@@ -44,8 +44,12 @@ Project 3 (remote MCP server), Layer 0:
 - [x] 2026-12-04: 8c Step 0: Aurora auto-pause delay back to 300 s; branch `project-3-layer-8c`; `build/mcp.zip` uploaded.
 - [x] 2026-12-04: 8c measurements approved (about $0.03 plus Aurora) and run; 5 questions asked in claude.ai.
 - [x] 2026-12-04: decided: 512 MB, both limits stay 3 a minute, structured result, Aurora budget kept.
-- [ ] Set `datasheet-mcp` memory back to 512 MB (ephemeral storage stays 512 MB).
-- [ ] Layer 8c: commit on `project-3-layer-8c`, push, PR, CI green, merge.
+- [x] 2026-12-04: `datasheet-mcp` memory back to 512 MB (confirmed by the human; the logs show 512 MB).
+- [x] 2026-12-04: Layer 8c PR #35 merged (`3f51ea2`).
+- [x] 2026-12-04: decided: no teardown; the MCP server stays deployed, switched off by `MCP_SEARCH_ENABLED`.
+- [x] 2026-12-04: Layer 8d branch `project-8-layer-8d` made, `build/mcp.zip` uploaded, `MCP_SEARCH_ENABLED=false` added; off state checked.
+- [ ] Layer 8d: commit, push, PR, CI green, merge.
+- [ ] Optional: remove the Cognito pool's test-only parts (the `localhost:8000` resource server, the `localhost:8765` callback).
 
 Project 2 (Cycle 2):
 
@@ -240,6 +244,15 @@ Cycle 2 (deploy, UI, report):
 - [x] 2026-11-22 (demo): Aurora auto-pause delay set to 7200 s (min capacity still 0 ACU); the "memory 1024 MB" change went to ephemeral storage (found 2026-12-04).
 - [x] 2026-12-04: Aurora auto-pause delay back to 300 s; memory decided in 8c: 512 MB.
 - [ ] 11. Teardown checklist (including the Knowledge Base and feedback-loop resources), then confirm in Billing that spend has stopped. Wait until the LinkedIn traffic is over.
+
+## 2026-12-04 — Session 42: Project 3 Layer 8d (write-up, on/off switch)
+
+- The human merged PR #35 (8c) and decided: no teardown; the MCP server stays deployed, off by default, and a Lambda environment variable turns it on for demos. Plan approved (single agent): the switch, then README and REPORT, then the walkthrough PDF as its own step.
+- NEW `MCP_SEARCH_ENABLED` (`mcp_handler.read_switch`): `true` on, `false` or not set off, other values refused. NEW `Deps.enabled`, `tools.require_on` (first check in the tool wrapper and in `run_search`, logged at INFO), `SWITCHED_OFF` text; `search_enabled` on the end log line; `switched_off` outcome in `mcp_measure.py`. One test changed: `test_real_deps_get_the_deadline` returned a number from its fake `real_deps`; it now returns a `Deps`, because the setup copies it with the switch set.
+- Reviews: `pr-test-analyzer` and `silent-failure-hunter` (with limits on, the user lookup ran before the switch, so a token without `sub` got the wrong text; the off refusal left no log line of its own; the error showed the value after lower-casing), built-in `/code-review` (important: `runs/mcp_deploy.md` did not list the setting, so a redeploy without it would switch the search off unnoticed; nits: a 160-character docstring line, the docstring about a typo, the measure outcome, the Differences log). All fixed. Checks: 1,568 passed; ruff and secrets ok. Review recorded (1 of 2).
+- Write-up: Project 3 in `README.md` and a "Remote MCP Server" chapter in `REPORT.md`; NEW `datasheet-rag/runs/mcp_switch.md`; demo script in `walkthroughs/Project3/` (gitignored). `build/mcp.zip` rebuilt (32,563,003 bytes).
+- The human made the branch (`project-8-layer-8d`), uploaded the zip, added `MCP_SEARCH_ENABLED=false` and set memory to 512 MB. Off check (free, 22:50 UTC): no token and garbage token 401, metadata 200, a search with a real token got the `SWITCHED_OFF` text in 0.3 s (Lambda 167 ms, no Aurora connect); the log has `search refused: switched off`, `search_enabled: false` and `Memory Size: 512 MB` on every line.
+- Open: commit and PR; then the Layer 8 walkthrough PDF. Project 2's step 10c (caps and throttle) is still open; the public site can still wake Aurora within its caps.
 
 ## 2026-12-04 — Session 41: Project 3 Layer 8c (measure)
 
