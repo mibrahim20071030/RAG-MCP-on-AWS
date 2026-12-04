@@ -13,7 +13,9 @@ datasheet_mcp.app.build_app, and the app's ASGI reply back into the response API
 - Each call prints a JSON start line (request id, the MCP headers, whether an Origin header came, the user agent,
   Accept) and an end line (the same, plus status and time), so a call the Lambda timeout kills still shows up. No
   token, query or body is logged; from the body only the JSON-RPC method name is read, and for an `initialize`
-  request the protocol version and the client's name and version (Layer 8: which protocol era Claude uses).
+  request the protocol version and the client's name and version (Layer 8: which protocol era Claude uses). From the
+  token only one bool is logged, on the end line of a 200, whether it has an `aud` claim (Layer 8: whether Claude
+  asks for `resource=`).
 """
 import base64
 import binascii
@@ -89,6 +91,9 @@ def lambda_handler(event, context, setup: Setup | None = None) -> dict:
         line = {"summary_error": type(error).__name__}
     request_id = getattr(context, "aws_request_id", None)
     line = {"request_id": request_id if isinstance(request_id, str) else None, **line}
+    # Read from a token nobody has checked yet: logged only on the end line of a 200, so a forged token on a refused
+    # call cannot put `true` in the log.
+    aud_present = line.pop("token_aud_present", None)
     # A start line too: a request the Lambda timeout kills never reaches the end line (Layer 8 saw one hang 60 s).
     print(json.dumps({"phase": "start", **line}), flush=True)
     try:
@@ -101,7 +106,8 @@ def lambda_handler(event, context, setup: Setup | None = None) -> dict:
         # error here would replace the response, or the real error.
         status = response.get("statusCode") if isinstance(response, dict) else None
         total_ms = round((time.perf_counter() - start) * 1000, 1)
-        print(json.dumps({"phase": "end", **line, "status": status, "total_ms": total_ms}), flush=True)
+        print(json.dumps({"phase": "end", **line, "status": status, "total_ms": total_ms,
+                          "token_aud_present": aud_present if status == 200 else None}), flush=True)
 
 
 def _mapping(value) -> dict:
@@ -123,6 +129,7 @@ def request_summary(event: dict) -> dict:
         "origin_present": "origin" in headers,
         "user_agent": headers.get("user-agent", "")[:LOG_TEXT_MAX] or None,
         "accept": headers.get("accept", "")[:LOG_TEXT_MAX] or None,  # text/event-stream: the client takes a stream
+        "token_aud_present": _token_aud_present(headers.get("authorization", "")),
     }
     if method == "initialize":
         line.update(_initialize_summary(message))
@@ -140,6 +147,23 @@ def _body_message(event: dict) -> dict | None:
     except (binascii.Error, ValueError, TypeError, RecursionError):  # RecursionError: a deeply nested body
         return None
     return message if isinstance(message, dict) else None
+
+
+def _token_aud_present(authorization: str) -> bool | None:
+    """Whether the bearer token carries an `aud` claim, or None when there is no readable token. Cognito puts `aud`
+    in an access token only when the client asked for it with `resource=` (Layer 5), so this shows whether Claude
+    sends `resource=` (Layer 8). Only this one bool is logged: not the token, nor any claim value. The token is read
+    without checking it (the SDK's verifier checks it); nothing here decides access."""
+    scheme, token = (authorization.split(None, 1) + ["", ""])[:2]  # any whitespace between scheme and token
+    parts = token.strip().split(".")
+    if scheme.lower() != "bearer" or len(parts) != 3:
+        return None
+    payload = parts[1]
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (binascii.Error, ValueError, TypeError, RecursionError):  # UnicodeDecodeError is a ValueError
+        return None
+    return "aud" in claims if isinstance(claims, dict) else None
 
 
 def _rpc_method(message: dict | None) -> str | None:

@@ -14,8 +14,8 @@ What it does:
    http://localhost:8765/callback with a one-time code. A small server here catches it and checks `state`.
 3. Swaps the code (plus the PKCE secret) for tokens at /oauth2/token. The access token stays in memory: it is never
    printed or written, because it works as a login for an hour.
-4. Prints the token's claims (not the token), then checks the local server: no token gives 401 with
-   resource_metadata; the metadata document gives 200; a search for the LM35 with the token gives 200.
+4. Prints the token's claims (not the token), then checks the local server: no token and a garbage token each give
+   401 with resource_metadata; the metadata document gives 200; a search for the LM35 with the token gives 200.
 
 The deployed server (Layer 7; runs/mcp_deploy.md), with the deployed scope:
     .venv\\Scripts\\python.exe scripts\\mcp_login.py --server https://<api-id>.execute-api.us-east-1.amazonaws.com
@@ -52,7 +52,9 @@ QUESTION = "What is the absolute maximum supply voltage of the LM35?"
 LOGIN_WAIT_S = 300
 GATEWAY_LIMIT_S = 30  # API Gateway's integration timeout
 PER_USER_LIMIT = 3  # MCP_USER_PER_MINUTE on the deployed Lambda
+THROTTLE_REFILL_S = 4  # the gateway's POST /mcp throttle is burst 5, rate 1/s
 LIMIT_TEXT = "Too many searches this minute"
+GARBAGE_TOKEN = "not.a.token"  # three dot-separated parts like a JWT, none of them valid: must get 401
 
 
 def b64url(data: bytes) -> str:
@@ -216,9 +218,10 @@ def main() -> None:
 
     print(f"\nChecks against {server}:")
     results = []
-    status, headers, _ = post_mcp(server, {"query": QUESTION, "datasheet": "LM35", "num_results": 3}, None)
-    www = next((v for k, v in headers.items() if k.lower() == "www-authenticate"), "")
-    results.append(check("no token", status == 401 and "resource_metadata=" in www, f"{status}, {www}"))
+    for name, bad_token in (("no token", None), ("garbage token", GARBAGE_TOKEN)):
+        status, headers, _ = post_mcp(server, {"query": QUESTION, "datasheet": "LM35", "num_results": 3}, bad_token)
+        www = next((v for k, v in headers.items() if k.lower() == "www-authenticate"), "")
+        results.append(check(name, status == 401 and "resource_metadata=" in www, f"{status}, {www}"))
 
     status, _, text = send(urllib.request.Request(f"{server}/.well-known/oauth-protected-resource/mcp"))
     metadata = json.loads(text) if status == 200 else {}
@@ -244,6 +247,9 @@ def main() -> None:
                          f"{detail}, {seconds:.1f} s"))
     if args.deployed:
         results.append(check("search within the gateway limit", seconds < GATEWAY_LIMIT_S, f"{seconds:.1f} s"))
+        # Three quick POSTs so far (no token, garbage token, search) against the gateway's burst 5, rate 1/s: wait
+        # for the bucket to refill, or the limit loop's searches could get a gateway 429 instead of the limit text.
+        time.sleep(THROTTLE_REFILL_S)
         results.extend(deployed_checks(server, token))
     sys.exit(0 if all(results) else 1)
 

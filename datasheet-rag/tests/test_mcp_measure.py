@@ -2,6 +2,9 @@
 and the summary. No network, no AWS."""
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -167,3 +170,49 @@ def test_no_answer_means_nothing_is_sent(monkeypatch, capsys):
     with pytest.raises(SystemExit, match="Nothing was sent"):
         mcp_measure.confirm(23)
     assert "$0.046" in capsys.readouterr().out
+
+
+def test_the_deployed_sources_are_valid_and_include_the_guides():
+    assert set(mcp_measure.DEPLOYED_SOURCES) <= set(mcp_measure.config.SEARCH_SOURCE_NAMES)
+    assert "guide" in mcp_measure.DEPLOYED_SOURCES and "upload" not in mcp_measure.DEPLOYED_SOURCES
+
+
+def test_estimate_refuses_to_count_with_other_sources_than_the_lambda(monkeypatch):
+    # Imported by the tests, the script leaves SEARCH_SOURCES alone; estimate must then stop before Aurora.
+    monkeypatch.setattr(mcp_measure.config, "SEARCH_SOURCES", ("curated",))
+
+    def no_aurora(*args, **kwargs):
+        raise AssertionError("estimate reached Aurora")
+
+    monkeypatch.setattr("rag.db.connect", no_aurora)
+    with pytest.raises(SystemExit, match="sources the MCP Lambda searches"):
+        mcp_measure.estimate()
+
+
+def test_estimate_refuses_when_the_search_sql_was_fixed_with_other_sources(monkeypatch):
+    # config changed after rag.db loaded: the guard must look at the SQL the search really runs.
+    monkeypatch.setattr(mcp_measure.config, "SEARCH_SOURCES", mcp_measure.DEPLOYED_SOURCES)
+    monkeypatch.setattr("rag.db._SEARCH_SOURCES_SQL", "'curated'")
+    monkeypatch.setattr("rag.db.connect", lambda *a, **k: pytest.fail("estimate reached Aurora"))
+    with pytest.raises(SystemExit, match="sources the MCP Lambda searches"):
+        mcp_measure.estimate()
+
+
+def test_run_as_a_script_it_searches_the_lambda_sources():
+    # A fresh Python with SEARCH_SOURCES=curated: run as __main__, the script must set the deployed sources before
+    # rag.config and rag.db load (both read them once, at import). --help makes argparse stop before any network.
+    code = (
+        "import runpy, sys\n"
+        f"sys.argv = [{str(SCRIPT)!r}, '--help']\n"
+        "try:\n"
+        f"    runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "from rag import config, db\n"
+        "print('SOURCES', ','.join(config.SEARCH_SOURCES), db._SEARCH_SOURCES_SQL)\n"
+    )
+    env = {**os.environ, "SEARCH_SOURCES": "curated"}
+    result = subprocess.run([sys.executable, "-c", code], cwd=SCRIPT.parent.parent, env=env, capture_output=True,
+                            text=True, timeout=60, check=False)
+    line = next((x for x in result.stdout.splitlines() if x.startswith("SOURCES")), "")
+    assert line == "SOURCES curated,guide 'curated', 'guide'", result.stdout + result.stderr
