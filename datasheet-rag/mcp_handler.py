@@ -9,6 +9,9 @@ datasheet_mcp.app.build_app, and the app's ASGI reply back into the response API
   runs with login off.
 - The app is built on every call. An app can be started only once (the SDK's session manager refuses a second run),
   and Mangum runs the app's startup and shutdown around each call (lifespan="auto").
+- MCP_SEARCH_ENABLED switches the search on ("true") or off ("false", or not set: off by default). Off, every
+  search gets a readable "switched off" error before any counter, database or model is touched; login, the metadata
+  and the tool list still answer (Layer 8d: the server stays deployed and is turned on only for demos).
 - One URL setting, MCP_PUBLIC_URL, gives the metadata document's URL and the one Host header accepted.
 - Each call prints a JSON start line (request id, the MCP headers, whether an Origin header came, the user agent,
   Accept) and an end line (the same, plus status and time), so a call the Lambda timeout kills still shows up. No
@@ -19,6 +22,7 @@ datasheet_mcp.app.build_app, and the app's ASGI reply back into the response API
 """
 import base64
 import binascii
+import dataclasses
 import json
 import logging
 import os
@@ -40,6 +44,7 @@ logging.getLogger("datasheet_mcp").setLevel(logging.INFO)
 MCP_PATH = "/mcp"
 LOG_TEXT_MAX = 100  # characters kept of a logged header value
 METHOD_MAX = 64  # a JSON-RPC method name longer than this is not logged
+SWITCH = "MCP_SEARCH_ENABLED"  # "true" turns the search on; "false" or not set keeps it off (Layer 8d)
 
 
 @dataclass(frozen=True)
@@ -54,8 +59,12 @@ def load_setup(environ: Mapping[str, str] = os.environ, deps: Deps | None = None
     """The setup from environment settings (see datasheet_mcp.app.login_from_env). `deps` replaces the real ones
     (the database, retrieval and limits, with the DEADLINE_S budget) in tests.
 
-    Refuses (RuntimeError) a missing login setting, and an MCP_PUBLIC_URL that is not https://<host>/mcp: the
-    default is localhost, which would give a metadata document pointing at localhost and refuse every real Host."""
+    The search is on only when MCP_SEARCH_ENABLED is "true"; "false" or not set leaves it off (read_switch).
+
+    Refuses (RuntimeError) an MCP_SEARCH_ENABLED other than true or false, a missing login setting, and an
+    MCP_PUBLIC_URL that is not https://<host>/mcp: the default is localhost, which would give a metadata document
+    pointing at localhost and refuse every real Host."""
+    enabled = read_switch(environ)
     login = login_from_env(environ)
     if login is None:
         raise RuntimeError("MCP_COGNITO_ISSUER is not set: the deployed MCP server must have login on")
@@ -66,8 +75,20 @@ def load_setup(environ: Mapping[str, str] = os.environ, deps: Deps | None = None
             or url.query or url.params or url.fragment):
         raise RuntimeError(f"MCP_PUBLIC_URL must be https://<API host, lower case, no port>{MCP_PATH}, "
                            f"got {login['public_url']!r}")
-    deps = deps or server.real_deps(budget_s=tools.DEADLINE_S)
+    deps = dataclasses.replace(deps or server.real_deps(budget_s=tools.DEADLINE_S), enabled=enabled)
     return Setup(deps=deps, login=login, allowed_hosts=[url.hostname])
+
+
+def read_switch(environ: Mapping[str, str]) -> bool:
+    """MCP_SEARCH_ENABLED: "true" is on; "false", empty or not set is off, so a forgotten setting keeps the server
+    off (no Aurora wake, no Bedrock call). Case and spaces around it are ignored. Any other value is refused
+    (RuntimeError): the setup then fails on every call, so every route (login discovery and metadata too) answers
+    500 and the log names the setting. Chosen so a typo is seen at once, not read as a server silently off."""
+    raw = environ.get(SWITCH, "")
+    value = raw.strip().lower()
+    if value not in ("true", "false", ""):
+        raise RuntimeError(f"{SWITCH} must be true or false, got {raw[:20]!r}")  # as typed, cut short
+    return value == "true"
 
 
 _setup: Setup | None = None
@@ -85,6 +106,7 @@ def lambda_handler(event, context, setup: Setup | None = None) -> dict:
     """One API Gateway request. `setup` replaces this instance's setup in tests."""
     start = time.perf_counter()
     response = None
+    enabled = None  # known once the setup is made
     try:
         line = request_summary(event if isinstance(event, dict) else {})
     except Exception as error:  # noqa: BLE001 (the summary is best effort; the reply comes first)
@@ -98,6 +120,7 @@ def lambda_handler(event, context, setup: Setup | None = None) -> dict:
     print(json.dumps({"phase": "start", **line}), flush=True)
     try:
         setup = setup or _shared_setup()
+        enabled = setup.deps.enabled
         app = build_app(setup.deps, setup.allowed_hosts, **setup.login)
         response = Mangum(app, lifespan="auto")(event, context)
         return response
@@ -107,7 +130,8 @@ def lambda_handler(event, context, setup: Setup | None = None) -> dict:
         status = response.get("statusCode") if isinstance(response, dict) else None
         total_ms = round((time.perf_counter() - start) * 1000, 1)
         print(json.dumps({"phase": "end", **line, "status": status, "total_ms": total_ms,
-                          "token_aud_present": aud_present if status == 200 else None}), flush=True)
+                          "token_aud_present": aud_present if status == 200 else None, "search_enabled": enabled}),
+              flush=True)
 
 
 def _mapping(value) -> dict:

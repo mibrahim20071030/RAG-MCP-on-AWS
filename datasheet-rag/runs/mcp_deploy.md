@@ -68,6 +68,7 @@ Lambda → Create function → Author from scratch: name `datasheet-mcp`, runtim
 | `MCP_COGNITO_ISSUER` | as in `datasheet-rag\.env` |
 | `MCP_COGNITO_CLIENT_IDS` | as in `datasheet-rag\.env` |
 | `MCP_PUBLIC_URL` | `https://<api-id>.execute-api.us-east-1.amazonaws.com/mcp` |
+| `MCP_SEARCH_ENABLED` | `false` (off; `true` turns the search on, see `mcp_switch.md`; not set is off) |
 | `MCP_SCOPE` | `https://<api-id>.execute-api.us-east-1.amazonaws.com/mcp/search` |
 
 The connect and Bedrock values must fit the 25 s budget: connect 1 × 19 s, plus 2 Bedrock calls of 1 try × (1 + 2) s. If they do not fit, every call fails and the log names the settings. Write `MCP_PUBLIC_URL` in lower case, with no port.

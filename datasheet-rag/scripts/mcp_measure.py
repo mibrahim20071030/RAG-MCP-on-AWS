@@ -87,6 +87,7 @@ OUTCOMES = [
     ("out_of_time", tools.OUT_OF_TIME),
     ("throttled", limits.THROTTLED),
     ("models_slow", tools.MODELS_SLOW),
+    ("switched_off", tools.SWITCHED_OFF),  # MCP_SEARCH_ENABLED is not true on the Lambda
 ]
 
 

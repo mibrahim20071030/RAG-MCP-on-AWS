@@ -3,6 +3,7 @@
 No AWS: the counter is an in-memory fake with the functions of rag.usage (rag.usage itself is tested with a fake
 DynamoDB in test_usage.py), the clock is a fake, and the retrieval is a fake that calls the rerank client only when
 told the scores are not cached, the way rag.rerank does."""
+import dataclasses
 import logging
 from datetime import date
 
@@ -924,3 +925,35 @@ def test_real_limits_use_the_quick_counter(monkeypatch):
                         "USAGE_TABLE": "test-table"}.items():
         monkeypatch.setattr(config, name, value)
     assert isinstance(server.real_limits().counter, limits_module.QuickCounter)
+
+
+def test_switched_off_takes_no_count_and_opens_no_database():
+    # The switch is the first check: an off server must not spend a per-user or daily place, nor wake Aurora.
+    fakes, counter = Fakes(), FakeCounter()
+    limits = make_limits(counter=counter)
+    with pytest.raises(ToolError, match="switched off"):
+        tools.run_search("max supply voltage", "LM35", 5, dataclasses.replace(fakes.deps(limits), enabled=False))
+    assert counter.windows == {} and counter.days == {} and counter.releases == []
+    assert fakes.connects == 0 and fakes.retrieves == 0
+
+
+def test_switched_off_comes_before_the_blank_query_check():
+    with pytest.raises(ToolError, match="switched off"):
+        tools.run_search("   ", "LM35", 5, dataclasses.replace(Fakes().deps(), enabled=False))
+
+
+@pytest.mark.anyio
+async def test_switched_off_wins_over_a_token_without_subject(monkeypatch, caplog):
+    # With limits on, the tool looks the user up from the token; off must answer first, with its own text.
+    from mcp.server.auth.provider import AccessToken
+
+    token = AccessToken(token="t", client_id="c", scopes=[], subject=None)
+    monkeypatch.setattr(limits_module, "get_access_token", lambda: token)
+    counter = FakeCounter()
+    deps = dataclasses.replace(Fakes().deps(make_limits(counter=counter)), enabled=False)
+    with caplog.at_level(logging.INFO, logger="datasheet_mcp"):
+        async with Client(build_server(deps)) as client:
+            result = await client.call_tool("search_datasheets", {"query": "max supply voltage"})
+    assert result.is_error and tools.SWITCHED_OFF in result.content[0].text
+    assert counter.windows == {} and counter.days == {}
+    assert "switched off" in caplog.text  # the SDK does not log a ToolError, so the refusal logs itself

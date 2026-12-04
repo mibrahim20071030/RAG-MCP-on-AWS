@@ -4,11 +4,11 @@ A retrieval-augmented generation (RAG) system for electronic component datasheet
 
 ![Web UI answering a question about the ESP32, with the cited datasheet page](docs/ui.png)
 
-**Status:** Built, deployed on AWS, and evaluated. Full methods and results are in [REPORT.md](REPORT.md).
+**Status:** Built, deployed on AWS, and evaluated, with a remote MCP server that lets Claude search the datasheets. Full methods and results are in [REPORT.md](REPORT.md).
 
 ## Overview
 
-Built a retrieval-augmented generation system that answers questions about four electronic component datasheets and cites the PDF page behind every claim. Implemented hybrid retrieval that combines pgvector similarity search with Postgres full-text search, merged the rankings with Reciprocal Rank Fusion, and reranked the results with Cohere Rerank 3.5 before generating answers with Amazon Nova Lite. Deployed the pipeline on AWS with CloudFront, API Gateway, Lambda, and Aurora PostgreSQL Serverless v2, and compared it against an Amazon Bedrock Managed Knowledge Base on the same questions. Added a human-approved feedback loop, where reviewers turn wrong answers into short page-cited notes that correct them without affecting unrelated questions, and PDF upload so visitors can ask about their own documents.
+Built a retrieval-augmented generation system that answers questions about four electronic component datasheets and cites the PDF page behind every claim. Implemented hybrid retrieval that combines pgvector similarity search with Postgres full-text search, merged the rankings with Reciprocal Rank Fusion, and reranked the results with Cohere Rerank 3.5 before generating answers with Amazon Nova Lite. Deployed the pipeline on AWS with CloudFront, API Gateway, Lambda, and Aurora PostgreSQL Serverless v2, and compared it against an Amazon Bedrock Managed Knowledge Base on the same questions. Added a human-approved feedback loop, where reviewers turn wrong answers into short page-cited notes that correct them without affecting unrelated questions, and PDF upload so visitors can ask about their own documents. Exposed the search as a remote Model Context Protocol (MCP) server, so Claude can retrieve cited passages from claude.ai after signing in through Amazon Cognito.
 
 **Datasheets covered:** STMicroelectronics STM32F205/207, Espressif ESP32, Texas Instruments LM35, Toshiba TCTH0xxxE.
 
@@ -19,6 +19,7 @@ Evaluated on 49 hand-checked questions, 43 with an answer in the datasheets and 
 - Cited the correct page for 40 of 43 answerable questions and refused all 6 unanswerable ones.
 - Reached a faithfulness score of 0.972 using RAGAS with Amazon Nova Pro as judge.
 - Matched the local results when deployed on AWS, answering in about 1.1 seconds for roughly $0.004 per new question.
+- Served the same search to Claude through the MCP server, which returned the right page for all 18 answerable questions in a 20-question check, with a median round trip of 0.69 seconds.
 - Cost $4.95 in AWS charges for the whole project, including every evaluation run.
 
 ## Architecture
@@ -39,6 +40,7 @@ Evaluated on 49 hand-checked questions, 43 with an answer in the datasheets and 
 | Reranking and generation | Cohere Rerank 3.5, Amazon Nova Lite (AWS Bedrock) |
 | Evaluation | Recall@k, MRR, citation checks, RAGAS |
 | AWS | Lambda, API Gateway, CloudFront, S3, Aurora Serverless v2, DynamoDB, Cognito, Bedrock Managed Knowledge Base |
+| MCP server | MCP Python SDK 2.3.0 (Streamable HTTP, stateless), Mangum, PyJWT, OAuth authorization code with PKCE |
 | Testing | pytest, ruff, GitHub Actions CI |
 
 ## Custom Pipeline vs AWS Managed
@@ -54,12 +56,18 @@ Visitors rate each answer, and a reviewer signed in through Cognito turns a thum
 
 On the test set, notes written for 9 questions fixed all 9 of them on both pipelines and were not added to any of the other 46 questions.
 
+## Remote MCP Server
+
+Exposed search and reranking as one Model Context Protocol (MCP) tool, `search_datasheets`, which Claude calls over the internet. The server returns ranked passages with the document, page and section, and Claude writes the answer and cites the pages. Users sign in through Amazon Cognito with the OAuth authorization code flow and PKCE, and the server verifies each access token before the tool runs. Checks run cheapest first: a gateway throttle, the token, the input, per-user and daily limits counted in DynamoDB, then the Aurora search and a shared slot before any paid rerank call. The server runs on its own Lambda function behind the existing HTTP API and is switched off by default, so it is turned on with one Lambda setting for demos.
+
+In claude.ai, Claude answered 5 of 5 test questions with the correct value and cited the correct page.
+
 ## Limitations
 
 - **Small test set.** 4 datasheets and 49 questions, so most gaps between setups are one or two questions.
 - **False refusals.** On 2 of the 43 answerable questions, the model refused even though the answer was in the passages it received. Retrieval found the right page, so the cause is the answer model and not search.
 - **Wrong page cited.** On 1 of the 43 answerable questions, the answer gave the correct value but cited the wrong page.
-- **Cold starts.** Aurora pauses when idle to keep costs near zero, so the first question after a quiet period waits about 21 seconds while the database resumes. Later questions answer in about 1.1 seconds.
+- **Cold starts.** Aurora pauses when idle to keep costs near zero, so the first question after a quiet period waits about 21 seconds while the database resumes. Later questions answer in about 1.1 seconds. Through the MCP server, the first search after a pause returns a readable "try again" in about 23 seconds, and Claude retries by itself.
 
 ## Future Work
 
@@ -110,5 +118,6 @@ To load only the setup the app uses, run `python -m rag.load --run --strategy fi
 
 - **Web UI:** run `python -m rag.server`, then open http://127.0.0.1:8000.
 - **Command line:** `python -m rag.pipeline "What is the absolute maximum supply voltage of the LM35?"`
+- **MCP server, local:** run `python -m datasheet_mcp.app` (HTTP on http://127.0.0.1:8000/mcp), then connect Claude Code with `claude mcp add --transport http datasheets-local http://127.0.0.1:8000/mcp`. `python -m datasheet_mcp.server` runs it over stdio, for MCP Inspector.
 - **Tests:** `pytest`
 - **Evaluation:** `python -m rag.eval.run_eval --all --dry-run` prints the calls, cost, and time, then stops. Leave out `--dry-run` to run it.

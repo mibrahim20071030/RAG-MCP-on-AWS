@@ -4,6 +4,7 @@ The events are shaped like API Gateway HTTP API (payload 2.0) events and go thro
 app. Tokens are signed with an RSA key made here, and the verifier's key lookup is a fake, as in test_mcp_auth.py.
 No AWS, no database, no network."""
 import base64
+import dataclasses
 import json
 import logging
 import time
@@ -430,8 +431,86 @@ def test_the_shared_setup_is_made_once(monkeypatch, fakes):
     assert first is second and made == [1]
 
 
-def test_real_deps_get_the_deadline(monkeypatch):
+def test_real_deps_get_the_deadline(monkeypatch, fakes):
     captured = {}
-    monkeypatch.setattr(mcp_handler.server, "real_deps", lambda budget_s=None: captured.setdefault("b", budget_s))
+
+    def real_deps(budget_s=None):
+        captured["b"] = budget_s
+        return fakes.deps()
+
+    monkeypatch.setattr(mcp_handler.server, "real_deps", real_deps)
     load_setup(ENV)
     assert captured["b"] == tools.DEADLINE_S == 25.0
+
+
+# The on/off switch (MCP_SEARCH_ENABLED, Layer 8d)
+
+
+@pytest.mark.parametrize(("value", "on"), [(None, False), ("", False), ("false", False), ("False", False),
+                                           ("true", True), (" TRUE ", True)])
+def test_the_switch_is_on_only_for_true(fakes, value, on):
+    env = ENV if value is None else {**ENV, "MCP_SEARCH_ENABLED": value}
+    assert load_setup(env, deps=fakes.deps()).deps.enabled is on
+
+
+@pytest.mark.parametrize("value", ["ture", "1", "yes", "on", "0"])
+def test_a_switch_value_other_than_true_or_false_is_refused(fakes, value):
+    with pytest.raises(RuntimeError, match="MCP_SEARCH_ENABLED must be true or false"):
+        load_setup({**ENV, "MCP_SEARCH_ENABLED": value}, deps=fakes.deps())
+
+
+def test_a_long_bad_switch_value_is_cut_in_the_error(fakes):
+    with pytest.raises(RuntimeError) as error:
+        load_setup({**ENV, "MCP_SEARCH_ENABLED": "x" * 200}, deps=fakes.deps())
+    assert len(str(error.value)) < 100
+
+
+def test_with_the_switch_not_set_a_deployed_search_is_switched_off(setup, fakes, key, capsys):
+    # The shipped default, end to end: the settings without MCP_SEARCH_ENABLED, through the Lambda handler.
+    made = load_setup(ENV, deps=fakes.deps())
+    response = lambda_handler(event(headers=bearer(token_for(key)), body=call_body()), None,
+                              setup=Setup(deps=made.deps, login=setup.login, allowed_hosts=made.allowed_hosts))
+    assert tools.SWITCHED_OFF in reply_json(response)["result"]["content"][0]["text"]
+    assert fakes.calls == 0 and last_log_line(capsys)["search_enabled"] is False
+
+
+def switched(setup, on):
+    return Setup(deps=dataclasses.replace(setup.deps, enabled=on), login=setup.login,
+                 allowed_hosts=setup.allowed_hosts)
+
+
+def test_switched_off_a_search_gets_the_readable_text_and_reaches_nothing(setup, fakes, key, capsys):
+    response = lambda_handler(event(headers=bearer(token_for(key)), body=call_body()), None,
+                              setup=switched(setup, False))
+    result = reply_json(response)["result"]
+    assert response["statusCode"] == 200 and result["isError"] is True
+    assert tools.SWITCHED_OFF in result["content"][0]["text"]
+    assert fakes.calls == 0  # no retrieval (so no database, no model)
+    assert last_log_line(capsys)["search_enabled"] is False
+
+
+def test_switched_off_login_metadata_and_the_tool_list_still_answer(setup, key, capsys):
+    off = switched(setup, False)
+    no_token = lambda_handler(event(body=call_body()), None, setup=off)
+    assert no_token["statusCode"] == 401 and "resource_metadata=" in header(no_token, "www-authenticate")
+    metadata = lambda_handler(event(method="GET", path=METADATA_PATH), None, setup=off)
+    assert metadata["statusCode"] == 200 and reply_json(metadata)["resource"] == URL
+    listed = lambda_handler(event(headers=bearer(token_for(key)), body={"jsonrpc": "2.0", "id": 1,
+                                                                        "method": "tools/list"}), None, setup=off)
+    assert [t["name"] for t in reply_json(listed)["result"]["tools"]] == ["search_datasheets"]
+
+
+def test_switched_on_a_search_works_and_the_log_says_so(setup, fakes, key, capsys):
+    response = lambda_handler(event(headers=bearer(token_for(key)), body=call_body()), None,
+                              setup=switched(setup, True))
+    result = reply_json(response)["result"]
+    assert response["statusCode"] == 200 and not result.get("isError")
+    assert fakes.calls == 1 and last_log_line(capsys)["search_enabled"] is True
+
+
+def test_a_failed_setup_logs_no_switch_state(capsys, monkeypatch):
+    monkeypatch.setattr(mcp_handler, "_setup", None)
+    monkeypatch.setattr(mcp_handler, "load_setup", lambda: (_ for _ in ()).throw(RuntimeError("bad switch")))
+    with pytest.raises(RuntimeError):
+        lambda_handler(event(body=call_body()), None)
+    assert last_log_line(capsys)["search_enabled"] is None

@@ -1,6 +1,6 @@
 # Datasheet RAG: Evaluation Report
 
-This report covers the whole project: the local pipeline and how its setup was chosen, the deployment on AWS, the comparison with an AWS-managed pipeline, PDF upload, and the human-approved feedback loop. The README gives the short version. The detailed write-up behind each section is linked at its end, and every number comes from the files in [`datasheet-rag/runs/`](datasheet-rag/runs/).
+This report covers the whole project: the local pipeline and how its setup was chosen, the deployment on AWS, the comparison with an AWS-managed pipeline, PDF upload, the human-approved feedback loop, and the remote MCP server that lets Claude search the datasheets (Project 3). The README gives the short version. The detailed write-up behind each section is linked at its end, and every number comes from the files in [`datasheet-rag/runs/`](datasheet-rag/runs/).
 
 ## Contents
 
@@ -13,6 +13,7 @@ This report covers the whole project: the local pipeline and how its setup was c
 - [Custom Pipeline vs AWS Managed](#custom-pipeline-vs-aws-managed)
 - [PDF Upload](#pdf-upload)
 - [Human-Approved Feedback Loop](#human-approved-feedback-loop)
+- [Remote MCP Server](#remote-mcp-server)
 - [Failure Analysis](#failure-analysis)
 - [Cost](#cost)
 - [Optimizations and Root-Cause Analysis](#optimizations-and-root-cause-analysis)
@@ -22,7 +23,7 @@ This report covers the whole project: the local pipeline and how its setup was c
 
 ## Summary
 
-Built a retrieval-augmented generation (RAG) system that answers questions about four electronic component datasheets and cites the PDF page behind every claim. Designed the pipeline locally, choosing its setup from 12 retrieval experiments and a RAGAS judge, then deployed it on AWS with CloudFront, API Gateway, Lambda, and Aurora PostgreSQL Serverless v2 with pgvector. Built a second pipeline on an Amazon Bedrock Managed Knowledge Base behind the same page and compared the two on the same 49 hand-checked questions: the custom pipeline cited the correct page for 40 of 43 answerable questions against 36 for the managed one, at about three times the cost per new question. Added PDF upload and a human-approved feedback loop to both pipelines; three reviewer notes fixed every one of their 9 target questions with no note leaking to the other 46.
+Built a retrieval-augmented generation (RAG) system that answers questions about four electronic component datasheets and cites the PDF page behind every claim. Designed the pipeline locally, choosing its setup from 12 retrieval experiments and a RAGAS judge, then deployed it on AWS with CloudFront, API Gateway, Lambda, and Aurora PostgreSQL Serverless v2 with pgvector. Built a second pipeline on an Amazon Bedrock Managed Knowledge Base behind the same page and compared the two on the same 49 hand-checked questions: the custom pipeline cited the correct page for 40 of 43 answerable questions against 36 for the managed one, at about three times the cost per new question. Added PDF upload and a human-approved feedback loop to both pipelines; three reviewer notes fixed every one of their 9 target questions with no note leaking to the other 46. Then exposed the search as a remote MCP server on its own Lambda function, with Cognito login and DynamoDB limits, so Claude retrieves the passages and writes the cited answer.
 
 | Metric | Result |
 |---|---|
@@ -36,7 +37,8 @@ Built a retrieval-augmented generation (RAG) system that answers questions about
 | Cost per new question, deployed | About $0.0041 (custom, with Aurora), $0.0012 (AWS managed) |
 | Feedback loop | Target questions fixed: 0 of 9 before, 9 of 9 after, on both pipelines |
 | Total project cost | $4.95 in AWS charges, including the deployment and every evaluation run |
-| Tests | 1,344 pytest tests, ruff, GitHub Actions CI |
+| MCP server, deployed | 20 of 20 searches succeeded, right page for 18 of 18 answerable; median round trip 0.69 s; 5 of 5 correct in claude.ai |
+| Tests | 1,564 pytest tests, ruff, GitHub Actions CI |
 
 ## Web Interface
 
@@ -247,6 +249,78 @@ A visitor can rate an answer. A reviewer reads each thumbs-down, diagnoses it, a
 - **Retracting works.** With the q24 note retracted, q24 was refused again on both pipelines, as before the note.
 
 Details: [`feedback_eval.md`](datasheet-rag/runs/feedback_eval.md), [`retest_9c.md`](datasheet-rag/runs/retest_9c.md).
+
+## Remote MCP Server
+
+### Design
+
+The MCP server turns the custom pipeline's search and rerank into one tool, `search_datasheets`, that Claude calls over the internet. It returns passages only. Claude writes the answer, so the server makes no generation call. The tool takes a query of 1 to 500 characters, a document (`all`, one of the four datasheets, or one of eight AWS Prescriptive Guidance documents added for a demo), and a number of results from 1 to 10. It returns the query, the count, whether the passages were reranked, and for each passage its rank, document, revision, PDF page, printed page, section, text, and relevance. It is marked read-only, closed-world, and idempotent.
+
+| Part | Choice |
+|---|---|
+| Transport | Streamable HTTP, `POST /mcp`, stateless, JSON replies; serves both the 2026-07-28 request style and the older `initialize` handshake |
+| SDK | MCP Python SDK 2.3.0, `streamable_http_app(stateless_http=True, json_response=True)`, a new app built for every Lambda call and run through Mangum |
+| Hosting | Lambda `datasheet-mcp` (Python 3.14, 512 MB, 60 s timeout) behind the existing HTTP API, with only `POST /mcp` and the metadata `GET` routed |
+| Login | Amazon Cognito user pool, public client, authorization code with PKCE (S256); the access token is verified in the Lambda with PyJWT (RS256, issuer, `token_use`, client, scope, and `aud` when present) |
+| Limits | 3 searches a minute per user and 100 a day for all users, counted in DynamoDB fixed windows; 1 paid rerank per 20-second window for everyone, set by the account's rerank quota |
+| Time | A 25-second budget per call; each slow step (Aurora connect, question embedding, rerank) starts only when its worst case fits, so a slow call ends with a readable error instead of the gateway's 504 |
+| On/off | `MCP_SEARCH_ENABLED` on the Lambda; off by default, and off returns a readable "switched off" error before any counter, database, or model is touched |
+
+Each call runs its checks cheapest first: the gateway throttle (burst 5, 1 per second), the token, input validation, the on/off switch, the per-user count, the daily count, the Aurora connection, the hybrid search, the rerank cache, the shared rerank slot, and only then the paid Cohere call. A refusal at any step costs nothing after it, and the daily place is given back when nothing was paid for.
+
+### Measurements
+
+Measured on 2026-12-04 against the deployed server with 20 fixed questions (5 per datasheet, every question type, 2 without an answer), searching all documents. Lambda times are from CloudWatch; round trips were measured from a PC in Canada.
+
+| Measure | 512 MB | 1024 MB |
+|---|---|---|
+| Searches succeeded | 20 of 20 | 20 of 20 |
+| Right page among the 10 passages | 18 of 18 | 18 of 18 |
+| Round trip, warm, median (slowest) | 0.69 s (1.18 s) | 0.55 s (0.86 s) |
+| Lambda time, warm, median (slowest) | 433 ms (968 ms) | 319 ms (627 ms) |
+| Lambda cold start | 3.25 s | 3.24 s |
+| First search after Aurora paused | 23.6 s, readable "try again" | 23.5 s, readable "try again" |
+| Retry 30 seconds later | 1.1 s | 2.8 s |
+
+512 MB was kept. 1024 MB made a warm call about 0.1 seconds faster and did not change the cold start, which is spent importing Python packages, while costing about 50% more Lambda compute per call.
+
+| Test | Result |
+|---|---|
+| 4 quick searches in one minute | 3 answered; the 4th refused in 0.20 s with "Too many searches this minute" |
+| No token, a malformed token, a token without the server's scope | 401 with the `resource_metadata` link, so a client knows where to sign in |
+| Real Cognito login | Token bound to the MCP URL (`aud`); search answered in 0.3 s |
+| `GET /mcp` | 404 from the gateway; the Lambda does not run |
+| 5 questions in claude.ai | 5 of 5 correct value and correct page cited; 6 tool calls, all answered |
+
+Details: [`mcp_measure.md`](datasheet-rag/runs/mcp_measure.md).
+
+### What Was Settled by Testing
+
+The design left several points open until they could be tested against Claude and AWS.
+
+- **Protocol style.** Claude's check before login sends the older `initialize` handshake and gets 401; after login every request uses the 2026-07-28 style. One endpoint serves both.
+- **Login.** Cognito does not offer dynamic client registration in this setup, so the connector uses the existing public client ("Use your own OAuth client", no secret). Claude asks for a token bound to the server's URL, which Cognito allows only when the scope belongs to a resource server named after that exact URL.
+- **Streams held open.** Claude opened a `subscriptions/listen` stream about every 30 seconds while a chat was open, and each one held a Lambda for its full 60-second timeout. The tool list never changes, so the server stopped offering subscriptions, and Claude stopped asking.
+- **Origin header.** Claude's requests carry none, so the SDK's Origin check does not refuse them.
+- **Aurora wake time.** Aurora took longer than the 19 seconds allowed for the connection every time it was paused, so the first search after a pause returns "try again". Claude retried by itself every time, and the retry answered, so the budget was kept.
+
+### Differences from the Design
+
+- The time budget is 25 seconds instead of 28, because the Lambda cold start, app build, and token check run before the tool and count against the gateway's 30 seconds.
+- The rerank slot is 1 call per 20 seconds instead of 3 per minute, because fixed one-minute windows let 6 calls through within seconds across a window boundary.
+- A token without the required scope gets 401, not 403.
+- The server is kept deployed and switched off instead of torn down, so it can be turned on for demos.
+
+### Cost
+
+The MCP server added little to the AWS bill. The 8c measurements cost under $0.04 in Bedrock reranks and about $0.06 of Aurora time, and loading the eight AWS guides cost $0.006 in embeddings. Lambda, API Gateway, DynamoDB, and Cognito were fractions of a cent. While switched off, a search reaches none of the paid services.
+
+### Limitations
+
+- **First search after a pause.** It returns "try again" after about 23 seconds; Claude retries, but the user waits.
+- **Shared rerank quota.** 1 paid rerank per 20 seconds for all users, so two new questions sent together can see "the reranker is busy"; Claude still answered in the one case seen.
+- **A table row without its value.** One ESP32 table row (page 30) was chunked without its value, so Claude answered from a general figure on page 5 and said so.
+- **One user tested.** Every measurement used one account, so the per-user limits were not tested with several people at once.
 
 ## Failure Analysis
 

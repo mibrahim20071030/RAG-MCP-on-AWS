@@ -32,6 +32,8 @@ DB_SETUP = ("The search service could not log in to its database. Try again in a
 OUT_OF_TIME = ("This search ran out of time on the server (a database waking up or a slow step). Search again now: "
                "the next try is usually quick.")
 MODELS_SLOW = "The search models did not answer in time. Wait a minute and search again."
+SWITCHED_OFF = ("This search server is switched off: it is turned on only for demos. Do not retry; tell the user "
+                "the datasheet search is not available right now.")
 # Parts of libpq's message for a connect fault that is most likely the setup (the login, the certificate or the
 # host name), logged as an error. DNS and IAM logins can also fail briefly, so the message still suggests a retry.
 # "failed to resolve host" is psycopg 3's own DNS lookup (seen on Lambda 2026-11-21 with AURORA_HOST set to the
@@ -99,6 +101,10 @@ class Deps:
     slow step is refused with a readable error when its worst case does not fit in the time left, and `embed` is
     wrapped in that check. `embed` is used only with a budget (without one, retrieval embeds the question itself);
     None means rag.embed.embed_text, looked up at call time.
+
+    `enabled` False switches the search off (the deployed server's MCP_SEARCH_ENABLED, Layer 8d): every call gets
+    the readable SWITCHED_OFF error before any counter, database or model is touched. Login, the metadata and the
+    tool list still answer, so a connector stays set up while the server is off.
     """
     connect: Callable
     retrieve: Callable
@@ -107,6 +113,7 @@ class Deps:
     rerank_client: Callable = rerank._bedrock
     budget: Budget | None = None
     embed: Callable[[str], list[float]] | None = None
+    enabled: bool = True
 
 
 def shape(result: dict, query: str, documents: dict) -> SearchResult:
@@ -128,6 +135,14 @@ def shape(result: dict, query: str, documents: dict) -> SearchResult:
     return SearchResult(query=query, count=len(passages), reranked=result["reranked"], passages=passages)
 
 
+def require_on(deps: Deps) -> None:
+    """Refuses the call with the readable SWITCHED_OFF error when the search is switched off. Logged at INFO,
+    because the SDK does not log a ToolError and the call still ends with HTTP 200."""
+    if not deps.enabled:
+        log.info("search refused: switched off (MCP_SEARCH_ENABLED is not true)")
+        raise ToolError(SWITCHED_OFF)
+
+
 def run_search(query: str, datasheet: str, num_results: int, deps: Deps, user: str = LOCAL_USER) -> SearchResult:
     """Search one datasheet (or all) for the query and return up to num_results passages.
 
@@ -144,6 +159,7 @@ def run_search(query: str, datasheet: str, num_results: int, deps: Deps, user: s
     made when the question's vector is not cached) and the paid rerank (before its slot is taken): each step starts
     only when its worst case fits in the time left.
     """
+    require_on(deps)  # first: an off server touches no counter, database or model
     query = query.strip()
     if not query:
         raise ToolError("The query is empty. Send the question or the key words to look for.")

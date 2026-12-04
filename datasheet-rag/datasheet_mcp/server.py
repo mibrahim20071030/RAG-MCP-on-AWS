@@ -37,6 +37,7 @@ def build_server(deps: Deps, **server_kwargs) -> MCPServer:
         datasheet: Annotated[DatasheetName, Field(description="Search one document, or 'all'")] = "all",
         num_results: Annotated[int, Field(ge=1, le=10, description="How many passages to return")] = 10,
     ) -> SearchResult:
+        tools.require_on(deps)  # before the user lookup too, so an off server always gives the switched-off text
         # The user id is needed only for the per-user limit; with limits off, no token check is added here.
         user = limits.current_user() if deps.limits is not None else limits.LOCAL_USER
         return tools.run_search(query, datasheet, num_results, deps, user=user)
