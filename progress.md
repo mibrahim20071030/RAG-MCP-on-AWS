@@ -231,7 +231,9 @@ Cycle 2 (deploy, UI, report):
   2026-11-10), `/api/ask` throttle rate 0.5, burst 10 (set by the human; the dev user cannot read API Gateway).
 - [ ] 10c. After the LinkedIn traffic: put both caps back to 50 and the `/api/ask` throttle back to rate 0.05, burst 3.
 - [x] 2026-11-22 (demo): Aurora load of the eight AWS guides said yes and done; certificate PDF removed.
-- [ ] 2026-11-22 (demo): upload the new `build/mcp.zip` to `datasheet-mcp`, set `SEARCH_SOURCES=curated,guide`, refresh the connector, test in claude.ai; commit `add-aws-docs` and open its PR.
+- [x] 2026-11-22 (demo): new `build/mcp.zip` uploaded, `SEARCH_SOURCES=curated,guide` set, tested in claude.ai; PR #34 merged (`b1bf291`).
+- [x] 2026-11-22 (demo): Aurora auto-pause delay set to 7200 s (min capacity still 0 ACU); `datasheet-mcp` memory 512 to 1024 MB.
+- [ ] After the demo: set the Aurora auto-pause delay back to 300 s (about $0.06 per idle awake hour at 0.5 ACU). Decide in 8c whether `datasheet-mcp` stays at 1024 MB (measure against 512 MB).
 - [ ] 11. Teardown checklist (including the Knowledge Base and feedback-loop resources), then confirm in Billing that spend has stopped. Wait until the LinkedIn traffic is over.
 
 ## 2026-11-22 — Session 40: eight AWS guides added to the MCP search (for the in-person demo)
@@ -245,6 +247,8 @@ Cycle 2 (deploy, UI, report):
 - Review (built-in `/code-review`, recorded): important: as stored (`source='curated'`), the guides would reach the live Project 2 site's "All datasheets" search and its evaluations, because both Lambdas share Aurora; also `kb_prepare.py` would add them to the KB. Fixed with the human's yes: guides stored as `source='guide'`; `db._DOCUMENT_FILTER` reads `config.SEARCH_SOURCES` (env `SEARCH_SOURCES`, default `curated`, `upload` refused); `upsert_document(..., source)`; `load_document` passes it; `kb_prepare.py` uses `DATASHEET_DOCUMENTS` (now built from `DOCUMENTS` and checked to be 4). Nits fixed: multi-tenant revision `""` (not "undated"), schema texts say "document". NEW `tests/test_search_sources.py` (9). Checks: 1,530 passed; ruff and secrets ok. Not fixed (nit): Project 2's `api`/`corrections`/`review` accept the guide names locally (deployed Project 2 Lambda runs old code).
 - Re-run of the load ($0, 0 embedded) set the 8 to `guide`. Checked on Aurora: 4 curated, 8 guide; with `SEARCH_SOURCES` default an MCP question gets 0 guide passages in the top 10 (the live site is protected); with `curated,guide` it gets 10 from the frameworks guide, and an LM35 question still gets LM35 passages.
 - `build/mcp.zip` rebuilt (32,561,453 bytes). For the human: upload it to `datasheet-mcp`, add the Lambda variable `SEARCH_SOURCES=curated,guide`, reconnect or refresh the connector, test in claude.ai. Do not upload the rebuilt `lambda.zip`/`ingest.zip`. `CLAUDE.md` Differences log entry added.
+- The human uploaded the zip, set `SEARCH_SOURCES`, and tested in claude.ai: the vector database question got `DB_NOT_READY` first (Aurora paused), Claude's retry returned 10 reranked passages and a cited answer (pp. 4, 7, 15 to 17, 23). PR #34 merged (`b1bf291`).
+- Speed for the demo (AWS docs read 2026-11-22: Aurora user guide auto-pause page: delay 300 to 86,400 s, needs min 0 ACU, resume about 15 s, 30 s or more after 24 h paused; Aurora pricing page: $0.12 per ACU-hour, Standard, us-east-1): the human set the auto-pause delay to 7200 s and the `datasheet-mcp` memory to 1024 MB. Both are temporary: delay back to 300 s after the demo; 1024 MB is measured in 8c. Advised: a wake-up question 2 to 5 minutes before the demo.
 
 ## 2026-11-22 — Session 39: Project 3 Layer 8 (connect, measure, publish), part 8a
 
