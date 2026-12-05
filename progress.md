@@ -48,7 +48,8 @@ Project 3 (remote MCP server), Layer 0:
 - [x] 2026-12-04: Layer 8c PR #35 merged (`3f51ea2`).
 - [x] 2026-12-04: decided: no teardown; the MCP server stays deployed, switched off by `MCP_SEARCH_ENABLED`.
 - [x] 2026-12-04: Layer 8d branch `project-8-layer-8d` made, `build/mcp.zip` uploaded, `MCP_SEARCH_ENABLED=false` added; off state checked.
-- [ ] Layer 8d: commit, push, PR, CI green, merge.
+- [x] 2026-12-04: Layer 8d PR #36 merged (`ada2e54`). Project 3 complete.
+- [ ] Read `walkthroughs/Project3/Layer8_Walkthrough.pdf` (written 2026-12-04, 8 pages).
 - [ ] Optional: remove the Cognito pool's test-only parts (the `localhost:8000` resource server, the `localhost:8765` callback).
 
 Project 2 (Cycle 2):
@@ -238,7 +239,8 @@ Cycle 2 (deploy, UI, report):
   fresh screenshot of the live site instead.
 - [x] 10b. Before the LinkedIn post: `API_DAILY_ASK_LIMIT` 150 and `KB_DAILY_ASK_LIMIT` 300 in the Lambda (checked
   2026-11-10), `/api/ask` throttle rate 0.5, burst 10 (set by the human; the dev user cannot read API Gateway).
-- [ ] 10c. After the LinkedIn traffic: put both caps back to 50 and the `/api/ask` throttle back to rate 0.05, burst 3.
+- [x] 10c. 2026-12-04: both caps back to 50 (read back by Claude) and the `/api/ask` throttle back to rate 0.05,
+  burst 3 (set and checked by the human; the dev user cannot read API Gateway).
 - [x] 2026-11-22 (demo): Aurora load of the eight AWS guides said yes and done; certificate PDF removed.
 - [x] 2026-11-22 (demo): new `build/mcp.zip` uploaded, `SEARCH_SOURCES=curated,guide` set, tested in claude.ai; PR #34 merged (`b1bf291`).
 - [x] 2026-11-22 (demo): Aurora auto-pause delay set to 7200 s (min capacity still 0 ACU); the "memory 1024 MB" change went to ephemeral storage (found 2026-12-04).
@@ -252,7 +254,10 @@ Cycle 2 (deploy, UI, report):
 - Reviews: `pr-test-analyzer` and `silent-failure-hunter` (with limits on, the user lookup ran before the switch, so a token without `sub` got the wrong text; the off refusal left no log line of its own; the error showed the value after lower-casing), built-in `/code-review` (important: `runs/mcp_deploy.md` did not list the setting, so a redeploy without it would switch the search off unnoticed; nits: a 160-character docstring line, the docstring about a typo, the measure outcome, the Differences log). All fixed. Checks: 1,568 passed; ruff and secrets ok. Review recorded (1 of 2).
 - Write-up: Project 3 in `README.md` and a "Remote MCP Server" chapter in `REPORT.md`; NEW `datasheet-rag/runs/mcp_switch.md`; demo script in `walkthroughs/Project3/` (gitignored). `build/mcp.zip` rebuilt (32,563,003 bytes).
 - The human made the branch (`project-8-layer-8d`), uploaded the zip, added `MCP_SEARCH_ENABLED=false` and set memory to 512 MB. Off check (free, 22:50 UTC): no token and garbage token 401, metadata 200, a search with a real token got the `SWITCHED_OFF` text in 0.3 s (Lambda 167 ms, no Aurora connect); the log has `search refused: switched off`, `search_enabled: false` and `Memory Size: 512 MB` on every line.
-- Open: commit and PR; then the Layer 8 walkthrough PDF. Project 2's step 10c (caps and throttle) is still open; the public site can still wake Aurora within its caps.
+- Walkthrough written: `walkthroughs/Project3/Layer8_Walkthrough.pdf` (8 pages; HTML printed with headless Edge, as before): terms, the connector, the subscriptions hang, the measurement script and its two problems, results, limits and login tests, `aud`, the switch, issues, decisions, what stays.
+- The human merged PR #36 (`ada2e54`).
+- Project 2 step 10c done: the human set `API_DAILY_ASK_LIMIT` and `KB_DAILY_ASK_LIMIT` on `datasheet-rag` to 50 (read back with boto3: 50 / 50, `DEMO_ENABLED` true) and the `POST /api/ask` throttle to rate 0.05, burst 3 (checked by the human in the console).
+- Open: Project 2 step 11 (teardown) is on hold: everything stays deployed, the MCP search off by default. Optional: remove the Cognito pool's test-only parts (`localhost:8000` resource server, `localhost:8765` callback).
 
 ## 2026-12-04 — Session 41: Project 3 Layer 8c (measure)
 

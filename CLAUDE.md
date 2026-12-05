@@ -10,7 +10,7 @@ Ibrahim must be able to explain every part. Build one layer at a time. Do not bu
 ## Project 2: the RAG pipeline (done)
 
 - Full build plan and history: `docs/CLAUDE_project2.md` (it was the root `CLAUDE.md` until 2026-11-21). It has the schema, the Cycle 1 layers, the Cycle 2 steps, the teardown checklist, the gotchas and the test commands. Read the part you need before changing a Project 2 module.
-- Still open from Project 2 (see `progress.md`): step 10c (caps and throttle back to normal after the LinkedIn traffic) and step 11 (teardown). Project 3 shares this AWS account and adds a new Lambda behind the existing HTTP API, so check Project 3 needs before tearing anything down.
+- Step 10c done 2026-12-04 (both caps 50; `/api/ask` throttle rate 0.05, burst 3). Still open from Project 2 (see `progress.md`): step 11 (teardown; on hold, everything stays deployed). Project 3 shares this AWS account and adds a new Lambda behind the existing HTTP API, so check Project 3 needs before tearing anything down.
 - Project 2 modules in `rag/` change only where a Project 3 layer says so, and Project 2's tests must keep passing.
 
 ## Project 3: the remote MCP server (in progress)
@@ -145,9 +145,9 @@ Format: `Layer N, date: what differs from the reference design, and why.`
 
 ### Status log
 
-- Layer 8, 2026-12-04 (8d built; waiting for Ibrahim's zip upload, the off check, commit and PR):
+- Layer 8, 2026-12-04 (done; PR #36 merged, `ada2e54`; Project 3 complete):
   - 8d: the switch (Differences log), Project 3 sections in `README.md` (overview, result bullet, tech stack row, "Remote MCP Server", cold start, local usage) and a "Remote MCP Server" chapter in `REPORT.md` (design table, check order, measurements, what was settled, differences, cost, limitations; summary row; contents). Demo script `walkthroughs/Project3/mcp_demo_script.md` (gitignored). Checks: 1,568 passed; ruff clean. `build/mcp.zip` 32,563,003 bytes.
-  - 8e replaced by the switch (no teardown). Next: the Layer 8 walkthrough PDF.
+  - 8e replaced by the switch (no teardown). Off state checked live (search refused in 0.3 s, no Aurora connect; memory 512 MB). Walkthrough: `walkthroughs/Project3/Layer8_Walkthrough.pdf`. Project 3 is complete.
 
 - Layer 8, 2026-12-04 (8c done):
   - 8c code (branch `project-3-layer-8c`): fixes above; tests in `tests/test_mcp_measure.py` (including a subprocess test that the script really sets the sources) and `tests/test_mcp_handler.py`. Review: built-in `/code-review` (1 important, 4 nits, 3 fixed) and `pr-test-analyzer` (2 fixed); recorded 1 of 2 for this branch. Checks: 1,547 passed; ruff clean. `build/mcp.zip` uploaded by Ibrahim.
